@@ -1,0 +1,38 @@
+name: Star Cineplex Watcher
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      diagnostic_mode:
+        description: "Send diagnostic test report to Telegram?"
+        required: true
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Xvfb and SeleniumBase
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+          pip install -q -U seleniumbase
+
+      - name: Check Star Cineplex Showtimes
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          DIAGNOSTIC_MODE: ${{ inputs.diagnostic_mode || 'false' }}
+        run: python checker.py
