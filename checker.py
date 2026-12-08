@@ -1,5 +1,6 @@
 import os
 import json
+import html
 import urllib.request
 from seleniumbase import SB
 
@@ -8,17 +9,30 @@ CHAT_ID = os.environ["CHAT_ID"]
 DIAGNOSTIC_MODE = os.environ.get("DIAGNOSTIC_MODE", "false").lower() == "true"
 
 SHOWTIMES_URL = "https://starcineplex.com/showtimes"
-TARGET_MOVIES = ["doomsday", "dune"]
-LIVE_TEST_MOVIES = ["resident evil", "japito jibon", "hunger games"]
+TARGET_MOVIE = "doomsday"
 
-# Optional: "shimanto", "bashundhara", "sks", "sony" — or "" for any branch
-PREFERRED_BRANCH = ""
-
-BRANCH_COORDS = {
-    "shimanto": (23.7383, 90.3756, "Star Cineplex - Shimanto Shambhar"),
-    "bashundhara": (23.7509, 90.3905, "Star Cineplex - Bashundhara City"),
-    "sks": (23.7806, 90.4005, "Star Cineplex - SKS Tower"),
-    "sony": (23.7985, 90.3537, "Star Cineplex - Sony Square"),
+TARGET_BRANCHES = {
+    "bashundhara": {
+        "name": "Star Cineplex - Bashundhara City",
+        "address": "Level 8, Bashundhara City Shopping Mall, Panthapath, Dhaka",
+        "keywords": ["bashundhara", "boshundhara"],
+        "lat": 23.7515,
+        "lon": 90.3905,
+    },
+    "centrepoint": {
+        "name": "Star Cineplex - Centrepoint",
+        "address": "Centrepoint, Airport Road, Uttara, Dhaka",
+        "keywords": ["centrepoint", "centerpoint"],
+        "lat": 23.8527,
+        "lon": 90.4059,
+    },
+    "shimanto": {
+        "name": "Star Cineplex - Shimanto Shambhar",
+        "address": "Shimanto Shambhar, Road 2, Dhanmondi, Dhaka",
+        "keywords": ["shimanto"],
+        "lat": 23.7373,
+        "lon": 90.3773,
+    },
 }
 
 
@@ -42,8 +56,70 @@ def send_alert(text, include_button=True):
     tg_post("sendMessage", payload)
 
 
-def send_location(lat, lon):
-    tg_post("sendLocation", {"chat_id": CHAT_ID, "latitude": lat, "longitude": lon})
+def send_branch_pin(branch_info):
+    tg_post(
+        "sendVenue",
+        {
+            "chat_id": CHAT_ID,
+            "latitude": branch_info["lat"],
+            "longitude": branch_info["lon"],
+            "title": branch_info["name"],
+            "address": branch_info["address"],
+        },
+    )
+
+
+def find_doomsday_branches(raw_text):
+    """Checks for 'doomsday' and identifies which target branches appear nearby."""
+    lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
+    found = False
+    matched_branches = []
+
+    for i, line in enumerate(lines):
+        if TARGET_MOVIE in line.lower():
+            found = True
+            # Inspect surrounding lines (above and below) for branch names
+            window = " ".join(lines[max(0, i - 25) : min(len(lines), i + 25)]).lower()
+            for key, info in TARGET_BRANCHES.items():
+                if any(kw in window for kw in info["keywords"]):
+                    if key not in matched_branches:
+                        matched_branches.append(key)
+
+    return found, matched_branches
+
+
+def extract_schedule_preview(raw_text):
+    lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
+    picked = []
+    seen = set()
+    markers = (
+        " pm",
+        " am",
+        "2d",
+        "3d",
+        "imax",
+        "bashundhara",
+        "centrepoint",
+        "centerpoint",
+        "shimanto",
+    )
+
+    for i, line in enumerate(lines):
+        low = line.lower()
+        if any(m in low for m in markers):
+            if i > 0 and lines[i - 1] not in seen:
+                picked.append(lines[i - 1])
+                seen.add(lines[i - 1])
+            if line not in seen:
+                picked.append(line)
+                seen.add(line)
+        if len(picked) >= 30:
+            break
+
+    if not picked:
+        picked = lines[:30]
+
+    return "\n".join(picked)[:1500]
 
 
 def main():
@@ -59,53 +135,66 @@ def main():
 
             title = sb.cdp.get_title() or ""
             try:
-                body_text = (sb.cdp.get_text("body") or "").lower()
+                raw_text = sb.cdp.get_text("body") or ""
             except Exception:
-                body_text = (sb.cdp.get_page_source() or "").lower()
+                raw_text = sb.cdp.get_page_source() or ""
     except Exception as e:
         if DIAGNOSTIC_MODE:
-            send_alert(f"❌ <b>Browser error:</b>\n<code>{str(e)[:300]}</code>", include_button=False)
+            send_alert(
+                f"❌ <b>Browser error:</b>\n<code>{html.escape(str(e)[:300])}</code>",
+                include_button=False,
+            )
         raise
 
-    cf_blocked = "just a moment" in title.lower() or "verify you are human" in body_text
-    sees_live = any(m in body_text for m in LIVE_TEST_MOVIES)
-    matched_target = next((m for m in TARGET_MOVIES if m in body_text), None)
+    body_lower = raw_text.lower()
+    cf_blocked = "just a moment" in title.lower() or "verify you are human" in body_lower
+    found, matched_branches = find_doomsday_branches(raw_text)
 
-    print(f"Title: {title} | Chars: {len(body_text)} | CF Blocked: {cf_blocked} | Live Movies: {sees_live}")
+    print(
+        f"Title: {title} | Chars: {len(raw_text)} | CF Blocked: {cf_blocked} | "
+        f"Doomsday Found: {found} | Branches: {matched_branches}"
+    )
 
     if DIAGNOSTIC_MODE:
+        visible_branches = [
+            info["name"]
+            for info in TARGET_BRANCHES.values()
+            if any(kw in body_lower for kw in info["keywords"])
+        ]
+        preview = extract_schedule_preview(raw_text)
         msg = (
-            f"🧪 <b>GitHub Cloud Browser Test</b>\n"
-            f"• Page title: <code>{title[:60]}</code>\n"
-            f"• Page length: {len(body_text)} chars\n"
+            f"🧪 <b>Doomsday Watcher Diagnostic</b>\n"
+            f"• Title: <code>{html.escape(title[:60])}</code>\n"
             f"• Cloudflare passed: <b>{'NO ❌' if cf_blocked else 'YES ✅'}</b>\n"
-            f"• Sees currently playing movies: <b>{'YES ✅' if sees_live else 'NO ❌'}</b>\n"
-            f"• Target detected now: <b>{matched_target or 'None yet'}</b>"
+            f"• Target branches seen on page: <b>{len(visible_branches)}/3</b>\n"
+            f"  <code>{html.escape(', '.join(visible_branches) or 'None')}</code>\n"
+            f"• Doomsday detected now: <b>{'YES 🚨' if found else 'Not yet'}</b>\n\n"
+            f"📋 <b>Live Page Preview:</b>\n"
+            f"<pre>{html.escape(preview)}</pre>"
         )
         send_alert(msg, include_button=False)
         return
 
-    if cf_blocked or not matched_target:
+    if cf_blocked or not found:
         return
 
-    if PREFERRED_BRANCH and PREFERRED_BRANCH.lower() not in body_text:
-        return
-
-    lat, lon, branch_name = BRANCH_COORDS.get(
-        PREFERRED_BRANCH.lower(),
-        (23.7509, 90.3905, "Star Cineplex Dhaka"),
-    )
-    for key, coords in BRANCH_COORDS.items():
-        if key in body_text:
-            lat, lon, branch_name = coords
-            break
-
-    send_alert(
-        f"🚨 <b>TICKETS LIVE: {matched_target.upper()}!</b> 🚨\n\n"
-        f"📍 <b>Branch:</b> {branch_name}\n"
-        f"⚡ Tap below to grab seats immediately!"
-    )
-    send_location(lat, lon)
+    # Send alert with matched target branches (or fallback to alerting anyway so you never miss the drop)
+    if matched_branches:
+        branch_list = "\n".join(f"📍 {TARGET_BRANCHES[k]['name']}" for k in matched_branches)
+        send_alert(
+            f"🚨 <b>AVENGERS: DOOMSDAY TICKETS LIVE!</b> 🚨\n\n"
+            f"{branch_list}\n\n"
+            f"⚡ Tap below immediately to select your seats!"
+        )
+        for key in matched_branches:
+            send_branch_pin(TARGET_BRANCHES[key])
+    else:
+        send_alert(
+            f"🚨 <b>AVENGERS: DOOMSDAY DETECTED ON SHOWTIMES!</b> 🚨\n\n"
+            f"📍 Check Bashundhara City, Centrepoint &amp; Shimanto Shambhar now!\n"
+            f"⚡ Tap below immediately to grab seats!"
+        )
+        send_branch_pin(TARGET_BRANCHES["bashundhara"])
 
 
 if __name__ == "__main__":
