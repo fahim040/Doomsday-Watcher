@@ -12,7 +12,7 @@ DIAGNOSTIC_MODE = os.environ.get("DIAGNOSTIC_MODE", "false").lower() == "true"
 SHOWTIMES_URL = "https://starcineplex.com/showtimes"
 TARGET_MOVIE = "doomsday"
 
-# Official Star Cineplex branch codes for your 3 target branches
+# Only these 5 branches trigger Telegram alerts (Narayanganj / NRG excluded)
 TARGET_BRANCHES = {
     "BSC": {
         "name": "Star Cineplex - Bashundhara City",
@@ -32,11 +32,33 @@ TARGET_BRANCHES = {
         "lat": 23.7373,
         "lon": 90.3773,
     },
+    "BMM": {
+        "name": "Star Cineplex - Bangladesh Military Museum",
+        "address": "Bangladesh Military Museum, Bijoy Sarani, Dhaka",
+        "lat": 23.7638,
+        "lon": 90.3858,
+    },
+    "SNY": {
+        "name": "Star Cineplex - Sony Square",
+        "address": "Level 4, Sony Square, Section 2, Mirpur, Dhaka",
+        "lat": 23.8003,
+        "lon": 90.3543,
+    },
 }
 
-ALL_BRANCH_CODES = ("BLI", "BMM", "BSC", "CPU", "FLS", "SS", "NRG", "SKS", "SNY")
+# Used only to split the page into separate branch sections cleanly
 BRANCH_HEADER_RE = re.compile(
-    r"\b(" + "|".join(ALL_BRANCH_CODES) + r")\s+([^\n]{3,80}?Branch)\b",
+    r"\b(?:"
+    r"(?P<BLI>BLI\s+Bali\s+Arcade)|"
+    r"(?P<BMM>BMM\s+Bangladesh\s+Military)|"
+    r"(?P<BSC>BSC\s+B[ao]shundhara\s+City)|"
+    r"(?P<CPU>CPU\s+Cent(?:re|er)point)|"
+    r"(?P<FLS>FLS\s+Finlay\s+Square)|"
+    r"(?P<SS>SS\s+Shimanto\s+Shambhar)|"
+    r"(?P<NRG>NRG\s+Shimanto\s+Tower)|"
+    r"(?P<SKS>SKS\s+SKS\s+Tower)|"
+    r"(?P<SNY>SNY\s+Sony\s+Square)"
+    r")\b",
     re.IGNORECASE,
 )
 TIME_RE = re.compile(r"\b\d{1,2}:\d{2}\s*(?:AM|PM)\b", re.IGNORECASE)
@@ -132,17 +154,15 @@ def click_date_tab(sb, label):
 
 
 def slice_schedule_area(raw_text):
-    """Slices text starting right after the top 9-branch filter menu."""
     match = re.search(r"sony\s+square,\s*mirpur\s+sny", raw_text, re.IGNORECASE)
     return raw_text[match.end() :] if match else raw_text
 
 
 def parse_branch_sections(schedule_text):
-    """Returns list of (branch_code, section_text) from the live schedule."""
     matches = list(BRANCH_HEADER_RE.finditer(schedule_text))
     sections = []
     for i, m in enumerate(matches):
-        code = m.group(1).upper()
+        code = m.lastgroup
         start = m.start()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(schedule_text)
         sections.append((code, schedule_text[start:end]))
@@ -164,7 +184,6 @@ def extract_times_near_movie(section_text, keyword):
 
 def main():
     per_date_debug = []
-    # hits[branch_code] = list of (date_label, [showtimes])
     hits = {}
     unparsed_fallback_dates = []
 
@@ -200,18 +219,21 @@ def main():
                 for code, _ in sections:
                     if code not in codes_seen:
                         codes_seen.append(code)
-                per_date_debug.append(
-                    f"• {date_label}: {', '.join(codes_seen) if codes_seen else 'unparsed'}"
-                )
 
                 if sections:
+                    times_count = len(TIME_RE.findall(schedule_text))
+                    per_date_debug.append(
+                        f"• {date_label}: {', '.join(codes_seen)} ({times_count} showtimes)"
+                    )
                     for code, sec_text in sections:
                         if code in TARGET_BRANCHES and TARGET_MOVIE in sec_text.lower():
                             times = extract_times_near_movie(sec_text, TARGET_MOVIE)
                             hits.setdefault(code, []).append((date_label, times))
-                elif TARGET_MOVIE in schedule_text.lower():
-                    # Fallback if page layout changes so you never miss a drop
-                    unparsed_fallback_dates.append(date_label)
+                else:
+                    snippet = re.sub(r"\s+", " ", schedule_text).strip()[:120]
+                    per_date_debug.append(f"• {date_label}: unparsed ({snippet})")
+                    if TARGET_MOVIE in schedule_text.lower():
+                        unparsed_fallback_dates.append(date_label)
 
     except Exception as e:
         if DIAGNOSTIC_MODE:
@@ -227,13 +249,14 @@ def main():
     )
 
     if DIAGNOSTIC_MODE:
+        target_codes = "/".join(TARGET_BRANCHES.keys())
         msg = (
             f"🧪 <b>Final Multi-Date Diagnostic</b>\n"
             f"• Title: <code>{html.escape(title[:60])}</code>\n"
             f"• Cloudflare passed: <b>{'NO ❌' if cf_blocked else 'YES ✅'}</b>\n"
             f"• Date tabs scanned: <b>{len(tabs_to_scan)}</b>\n"
             f"{html.escape(chr(10).join(per_date_debug))}\n"
-            f"• Doomsday in target branches (BSC/CPU/SS): "
+            f"• Doomsday in target branches ({target_codes}): "
             f"<b>{', '.join(hits.keys()) if hits else 'Not yet'}</b>"
         )
         send_alert(msg, include_button=False)
@@ -261,7 +284,7 @@ def main():
         send_alert(
             f"🚨 <b>AVENGERS: DOOMSDAY DETECTED ON SHOWTIMES!</b> 🚨\n\n"
             f"📅 Dates: {', '.join(unparsed_fallback_dates)}\n"
-            f"📍 Check Bashundhara City, Centrepoint &amp; Shimanto Shambhar now!"
+            f"📍 Check Bashundhara City, Centrepoint, Shimanto Shambhar, Military Museum &amp; Sony Square now!"
         )
         send_branch_pin(TARGET_BRANCHES["BSC"])
 
